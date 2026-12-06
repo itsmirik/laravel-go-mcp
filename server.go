@@ -115,7 +115,10 @@ func (s *Server) mustUnique() {
 // carry ctx, offering only the primitives whose [When] condition allows ctx.
 // Most applications never call it; [Package] and the mcptest package do.
 func (s *Server) SDKServer(ctx context.Context) *sdk.Server {
-	server := sdk.NewServer(&sdk.Implementation{Name: s.name, Version: s.version}, &sdk.ServerOptions{Instructions: s.instructions})
+	server := sdk.NewServer(&sdk.Implementation{Name: s.name, Version: s.version}, &sdk.ServerOptions{
+		Instructions:      s.instructions,
+		CompletionHandler: s.completionHandler(ctx),
+	})
 	for _, t := range s.tools {
 		if t.spec.visible(ctx) {
 			server.AddTool(t.definition(), t.handler())

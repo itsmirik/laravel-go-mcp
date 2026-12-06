@@ -105,6 +105,17 @@ mcp.NewTool("refund", "Refund an order.", refund,
 	mcp.When(func(ctx context.Context) bool { return auth.User[models.User](ctx).IsAdmin }))
 ```
 
+**Progress** keeps the agent informed during a long call. It does nothing when the client didn't ask for progress; over HTTP, a call that asks is answered as an event stream so updates arrive before the result:
+
+```go
+for i, row := range rows {
+	if err := mcp.Progress(ctx, float64(i+1), float64(len(rows)), "Importing rows"); err != nil {
+		return nil, err
+	}
+	// ...
+}
+```
+
 A tool that returns a Go error or panics is logged, and the agent receives a generic failure, so a stdio server keeps running and no internals leak.
 
 ## Resources
@@ -134,6 +145,25 @@ mcp.NewPrompt("describe-weather", "Describe the weather in a given tone.",
 	mcp.Argument("tone", "The tone to use, such as cheerful", true))
 ```
 
+## Completions
+
+Prompts and resource templates can suggest argument values while the user types. `CompleteFrom` matches a fixed list by prefix, ignoring case; `Complete` runs your function, which also receives the arguments filled in so far:
+
+```go
+mcp.NewPrompt("describe-weather", "Describe a city's weather.", describe,
+	mcp.Argument("city", "The city", true),
+	mcp.Argument("tone", "The tone to use", false),
+	mcp.CompleteFrom("tone", "cheerful", "formal", "pirate"),
+	mcp.Complete("city", func(ctx context.Context, value string, filled map[string]string) []string {
+		return cities.Starting(ctx, value)
+	}))
+
+mcp.NewResourceTemplate("weather://cities/{city}", "city", "Today's report for one city.", report,
+	mcp.CompleteFrom("city", "Tashkent", "Samarkand", "Bukhara"))
+```
+
+The server advertises the `completions` capability only when something completes. Clients get at most 100 values, with `total` and `hasMore`.
+
 ## Authentication
 
 `Web` routes skip the web group's session and CSRF middleware, as a webhook does, so protect them with middleware. A [request guard](https://laravel.com/go/docs/authentication#stateless-authentication) authenticates agents by bearer token, and tools read the caller with `auth.User`:
@@ -146,6 +176,18 @@ func listOrders(ctx context.Context, _ struct{}) (*mcp.Response, error) {
 	// ...
 }
 ```
+
+### OAuth
+
+To let agents such as Claude sign users in on their own, name the OAuth authorization servers that issue your tokens:
+
+```go
+mcp.New().
+	Web("/mcp/orders", servers.Orders(), auth.Via(tokens.User), auth.Authenticate{}).
+	ProtectedResource([]string{"https://auth.example.com"}, "orders:read")
+```
+
+Each web server then publishes [OAuth protected resource metadata](https://datatracker.ietf.org/doc/html/rfc9728) at `/.well-known/oauth-protected-resource/mcp/orders` (and the app at `/.well-known/oauth-protected-resource`). A 401 from your middleware gets a `WWW-Authenticate: Bearer resource_metadata="…", scope="…"` header, as the [MCP authorization spec](https://modelcontextprotocol.io/specification/2025-06-18/basic/authorization) requires. Your middleware still verifies the tokens.
 
 ## Connecting agents
 
@@ -192,6 +234,8 @@ func TestForecast(t *testing.T) {
 }
 ```
 
+`CallTool` asks for progress, so `result.Progress()` and `AssertProgress(n)` check what a tool reported. `CompletePrompt` and `CompleteResource` return suggestions.
+
 ## Compared with laravel/mcp
 
 | laravel/mcp | Here |
@@ -205,9 +249,11 @@ func TestForecast(t *testing.T) {
 | Test helpers | ✅ `mcptest` |
 | `mcp:start`, `mcp:inspector` | ✅ |
 | `make:mcp-*` generators | Planned |
-| Streaming progress notifications | Planned |
-| OAuth 2.1 authorization server | Planned |
-| Completions, MCP Apps, MCP client | Planned |
+| Streaming progress notifications | ✅ `mcp.Progress` |
+| Completions | ✅ `Complete`, `CompleteFrom` |
+| OAuth protected resource metadata, `WWW-Authenticate` | ✅ `ProtectedResource` |
+| OAuth 2.1 authorization server (Passport) | Planned; use any external authorization server |
+| MCP Apps, MCP client | Planned |
 
 ## Example
 

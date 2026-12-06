@@ -32,8 +32,9 @@ import (
 // Client is an MCP client connected to a server under test. Its methods fail
 // the test on protocol errors.
 type Client struct {
-	t       testing.TB
-	session *sdk.ClientSession
+	t        testing.TB
+	session  *sdk.ClientSession
+	progress *progressLog
 }
 
 // Connect connects a client to server, serving requests with ctx, and closes
@@ -45,7 +46,12 @@ func Connect(t testing.TB, ctx context.Context, server *mcp.Server) *Client {
 	if err != nil {
 		t.Fatalf("mcptest: server failed to connect: %v", err)
 	}
-	client := sdk.NewClient(&sdk.Implementation{Name: "mcptest", Version: "1.0.0"}, nil)
+	progress := &progressLog{updates: map[any][]*sdk.ProgressNotificationParams{}}
+	client := sdk.NewClient(&sdk.Implementation{Name: "mcptest", Version: "1.0.0"}, &sdk.ClientOptions{
+		ProgressNotificationHandler: func(_ context.Context, req *sdk.ProgressNotificationClientRequest) {
+			progress.add(req.Params)
+		},
+	})
 	session, err := client.Connect(ctx, clientTransport, nil)
 	if err != nil {
 		t.Fatalf("mcptest: client failed to connect: %v", err)
@@ -55,7 +61,13 @@ func Connect(t testing.TB, ctx context.Context, server *mcp.Server) *Client {
 		_ = serverSession.Wait()
 	})
 
-	return &Client{t: t, session: session}
+	return &Client{t: t, session: session, progress: progress}
+}
+
+// Capabilities returns the capabilities the server advertised when it
+// connected.
+func (c *Client) Capabilities() *sdk.ServerCapabilities {
+	return c.session.InitializeResult().Capabilities
 }
 
 // Instructions returns the instructions the server sent when it connected.
@@ -114,18 +126,22 @@ func (c *Client) hasTool(name string) bool {
 	return slices.ContainsFunc(c.Tools(), func(t *sdk.Tool) bool { return t.Name == name })
 }
 
-// CallTool calls the tool name with arguments.
+// CallTool calls the tool name with arguments. The call asks for progress,
+// so [ToolResult.Progress] holds the updates the tool reported.
 func (c *Client) CallTool(name string, arguments map[string]any) *ToolResult {
 	c.t.Helper()
 	if arguments == nil {
 		arguments = map[string]any{}
 	}
-	result, err := c.session.CallTool(c.t.Context(), &sdk.CallToolParams{Name: name, Arguments: arguments})
+	token := c.progress.nextToken()
+	params := &sdk.CallToolParams{Name: name, Arguments: arguments}
+	params.SetProgressToken(token)
+	result, err := c.session.CallTool(c.t.Context(), params)
 	if err != nil {
 		c.t.Fatalf("mcptest: calling tool %q: %v", name, err)
 	}
 
-	return &ToolResult{t: c.t, result: result}
+	return &ToolResult{t: c.t, result: result, progress: c.progress.take(token)}
 }
 
 // AssertResourceListed fails the test unless the server lists a resource at
