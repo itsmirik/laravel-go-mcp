@@ -34,6 +34,7 @@ import (
 type Client struct {
 	t        testing.TB
 	session  *sdk.ClientSession
+	server   *sdk.ServerSession
 	progress *progressLog
 }
 
@@ -61,7 +62,18 @@ func Connect(t testing.TB, ctx context.Context, server *mcp.Server) *Client {
 		_ = serverSession.Wait()
 	})
 
-	return &Client{t: t, session: session, progress: progress}
+	return &Client{t: t, session: session, server: serverSession, progress: progress}
+}
+
+// awaitNotifications waits until the client has handled every notification
+// the server sent so far. A result reaches the caller at once, but
+// notifications wait in the client's queue; a ping from the server queues
+// behind them, so its answer means they were all handled.
+func (c *Client) awaitNotifications() {
+	c.t.Helper()
+	if err := c.server.Ping(c.t.Context(), nil); err != nil {
+		c.t.Fatalf("mcptest: waiting for notifications: %v", err)
+	}
 }
 
 // Capabilities returns the capabilities the server advertised when it
@@ -140,6 +152,7 @@ func (c *Client) CallTool(name string, arguments map[string]any) *ToolResult {
 	if err != nil {
 		c.t.Fatalf("mcptest: calling tool %q: %v", name, err)
 	}
+	c.awaitNotifications()
 
 	return &ToolResult{t: c.t, result: result, progress: c.progress.take(token)}
 }
