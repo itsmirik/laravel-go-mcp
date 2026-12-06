@@ -102,7 +102,7 @@ func (t *Tool) handler() sdk.ToolHandler {
 				result = Error(toolFailedMessage).toolResult()
 			}
 		}()
-		res, err := t.call(ctx, req.Params.Arguments)
+		res, err := t.call(withProgress(ctx, req), req.Params.Arguments)
 		if err != nil {
 			slog.ErrorContext(ctx, "mcp tool failed", "tool", t.name, "error", err)
 

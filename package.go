@@ -17,8 +17,12 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -36,6 +40,7 @@ import (
 type Package struct {
 	web   []webServer
 	local []localServer
+	oauth *protectedResource
 }
 
 type webServer struct {
@@ -84,7 +89,7 @@ func (p *Package) Local(handle string, server *Server) *Package {
 }
 
 func (p *Package) clone() *Package {
-	return &Package{web: slices.Clone(p.web), local: slices.Clone(p.local)}
+	return &Package{web: slices.Clone(p.web), local: slices.Clone(p.local), oauth: p.oauth}
 }
 
 // Register installs the package's routes and commands. Laravel calls it when
@@ -93,9 +98,18 @@ func (p *Package) Register(app *laravel.Registrar) error {
 	if err := p.check(); err != nil {
 		return err
 	}
-	app.Bare(func(route *routing.Router, _ *config.Config) {
+	app.Bare(func(route *routing.Router, cfg *config.Config) {
+		paths := make([]string, 0, len(p.web))
 		for _, s := range p.web {
-			route.Middleware(s.middleware...).Handle(s.path, httpHandler(s.server)).Name(routeName(s.path))
+			middleware := s.middleware
+			if p.oauth != nil {
+				middleware = append([]web.Middleware{p.oauth.challenge(s.path)}, s.middleware...)
+			}
+			route.Middleware(middleware...).Handle(s.path, httpHandler(s.server)).Name(routeName(s.path))
+			paths = append(paths, s.path)
+		}
+		if p.oauth != nil {
+			p.oauth.routes(route, cfg, paths)
 		}
 	})
 	channels := strings.Split(app.Env().String("LOG_CHANNEL", "stderr"), ",")
@@ -106,6 +120,11 @@ func (p *Package) Register(app *laravel.Registrar) error {
 }
 
 func (p *Package) check() error {
+	if p.oauth != nil {
+		if err := p.oauth.check(); err != nil {
+			return err
+		}
+	}
 	seen := map[string]bool{}
 	for _, s := range p.web {
 		if !strings.HasPrefix(s.path, "/") {
@@ -162,11 +181,75 @@ func routeName(path string) string {
 // httpHandler serves server statelessly: each POST builds the server for the
 // request's context, so tools see the caller that the route's middleware
 // authenticated and [When] conditions are checked per request.
+//
+// Answers are plain JSON, which every proxy passes through, except for calls
+// that ask for progress: those are answered as an event stream, because a
+// JSON answer can't carry the progress notifications sent before the result.
 func httpHandler(server *Server) http.Handler {
-	return sdk.NewStreamableHTTPHandler(
-		func(r *http.Request) *sdk.Server { return server.SDKServer(r.Context()) },
-		&sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true},
-	)
+	build := func(r *http.Request) *sdk.Server { return server.SDKServer(r.Context()) }
+	jsonHandler := sdk.NewStreamableHTTPHandler(build, &sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+	streamHandler := sdk.NewStreamableHTTPHandler(build, &sdk.StreamableHTTPOptions{Stateless: true})
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.Body == nil {
+			jsonHandler.ServeHTTP(w, r)
+
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
+		if tooLarge(err) || len(body) > maxBodyBytes {
+			http.Error(w, "The request body is too large.", http.StatusRequestEntityTooLarge)
+
+			return
+		}
+		if err != nil {
+			http.Error(w, "The request body could not be read.", http.StatusBadRequest)
+
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if wantsProgress(body) {
+			streamHandler.ServeHTTP(w, r)
+
+			return
+		}
+		jsonHandler.ServeHTTP(w, r)
+	})
+}
+
+// tooLarge reports whether reading a request body failed because the body
+// broke a size limit, the framework's or the standard library's.
+func tooLarge(err error) bool {
+	var limited *http.MaxBytesError
+	var framework *web.Error
+
+	return errors.As(err, &limited) || (errors.As(err, &framework) && framework.Status == http.StatusRequestEntityTooLarge)
+}
+
+// maxBodyBytes caps the JSON-RPC messages a web server accepts, as the SDK
+// does.
+const maxBodyBytes = sdk.DefaultMaxRequestBodyBytes
+
+// wantsProgress reports whether a JSON-RPC message, or any message of a
+// batch, asks for progress with a progress token.
+func wantsProgress(body []byte) bool {
+	type message struct {
+		Params struct {
+			Meta struct {
+				ProgressToken any `json:"progressToken"`
+			} `json:"_meta"`
+		} `json:"params"`
+	}
+	var batch []message
+	if err := json.Unmarshal(body, &batch); err != nil {
+		var single message
+		if json.Unmarshal(body, &single) != nil {
+			return false
+		}
+		batch = []message{single}
+	}
+
+	return slices.ContainsFunc(batch, func(m message) bool { return m.Params.Meta.ProgressToken != nil })
 }
 
 // serveStdio serves server on the given streams until ctx is canceled or the

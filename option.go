@@ -21,6 +21,7 @@ type spec struct {
 	when        func(ctx context.Context) bool
 	mimeType    string
 	arguments   []*sdk.PromptArgument
+	completers  []completer
 }
 
 func newSpec(opts []Option) spec {

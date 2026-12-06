@@ -38,8 +38,23 @@ func (r *Result) AssertDontSee(text string) *Result {
 
 // ToolResult is the answer to a tool call.
 type ToolResult struct {
-	t      testing.TB
-	result *sdk.CallToolResult
+	t        testing.TB
+	result   *sdk.CallToolResult
+	progress []*sdk.ProgressNotificationParams
+}
+
+// Progress returns the progress updates the tool reported, in order.
+func (r *ToolResult) Progress() []*sdk.ProgressNotificationParams { return r.progress }
+
+// AssertProgress fails the test unless the tool reported count progress
+// updates.
+func (r *ToolResult) AssertProgress(count int) *ToolResult {
+	r.t.Helper()
+	if len(r.progress) != count {
+		r.t.Fatalf("mcptest: tool reported %d progress updates, want %d", len(r.progress), count)
+	}
+
+	return r
 }
 
 // Content returns the parts of the answer.
