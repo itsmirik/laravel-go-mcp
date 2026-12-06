@@ -212,6 +212,12 @@ A stdio server speaks the protocol on stdout, so `mcp:start` refuses to run if `
 | `mcp:start <handle>` | Serves a local server over stdio |
 | `mcp:list` | Lists installed servers and what each offers |
 | `mcp:inspector <handle or URL>` | Opens the [MCP Inspector](https://github.com/modelcontextprotocol/inspector) (needs `npx`) |
+| `make:mcp-server <name>` | Creates `mcp/servers/<name>.go` and shows how to install it |
+| `make:mcp-tool <name>` | Creates `mcp/tools/<name>.go`: an input struct with Laravel rules, and a handler |
+| `make:mcp-resource <name>` | Creates `mcp/resources/<name>.go` |
+| `make:mcp-prompt <name>` | Creates `mcp/prompts/<name>.go` |
+
+Names may be `CurrentWeather` or `current-weather`; the tool is then offered to agents as `current-weather`. The make commands never overwrite a file.
 
 ## Testing
 
@@ -248,7 +254,7 @@ func TestForecast(t *testing.T) {
 | Middleware and token auth | ✅ |
 | Test helpers | ✅ `mcptest` |
 | `mcp:start`, `mcp:inspector` | ✅ |
-| `make:mcp-*` generators | Planned |
+| `make:mcp-*` generators | ✅ server, tool, resource, prompt |
 | Streaming progress notifications | ✅ `mcp.Progress` |
 | Completions | ✅ `Complete`, `CompleteFrom` |
 | OAuth protected resource metadata, `WWW-Authenticate` | ✅ `ProtectedResource` |
