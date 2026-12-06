@@ -115,6 +115,7 @@ func (p *Package) Register(app *laravel.Registrar) error {
 	channels := strings.Split(app.Env().String("LOG_CHANNEL", "stderr"), ",")
 	logsToStdout := slices.ContainsFunc(channels, func(c string) bool { return strings.TrimSpace(c) == "stdout" })
 	app.Commands(&startCommand{pkg: p, logsToStdout: logsToStdout}, &listCommand{pkg: p}, &inspectorCommand{pkg: p})
+	app.Commands(makeCommands(app.Config().App.BasePath)...)
 
 	return nil
 }
